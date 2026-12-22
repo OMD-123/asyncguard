@@ -1,0 +1,24 @@
+# Copy this file to .github/workflows/asyncguard.yml in the project you want to check.
+name: AsyncGuard
+
+# Keep this as pull_request. pull_request_target would give code from forks a token that can write.
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write # only for the comment
+
+jobs:
+  asyncguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The check reads your types, so it needs your packages. It runs none of your code.
+      - run: npm ci --ignore-scripts
+
+      - uses: OMD-123/asyncguard@main

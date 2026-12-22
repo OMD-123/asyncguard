@@ -1,0 +1,42 @@
+name: AsyncGuard
+description: Check that a pull request does not break BullMQ jobs that are already queued.
+
+inputs:
+  dir:
+    description: Folder to check.
+    default: "."
+  base:
+    description: Git ref that is deployed now. Left empty, it is the base commit of the pull request.
+    default: ""
+  strict:
+    description: Also fail when something needs review.
+    default: "false"
+  comment:
+    description: Write the result as a comment on the pull request.
+    default: "true"
+
+outputs:
+  verdict:
+    description: safe, review, unsafe or empty.
+    value: ${{ steps.check.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install AsyncGuard
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+        node_modules/.bin/tsc -p tsconfig.cli.json
+
+    - name: Check queued jobs
+      id: check
+      shell: bash
+      env:
+        INPUT_DIR: ${{ inputs.dir }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/dist-cli/action.js"

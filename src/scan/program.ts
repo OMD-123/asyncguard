@@ -1,0 +1,81 @@
+import { posix } from "node:path";
+import ts from "typescript";
+import type { Snapshot } from "./snapshot.ts";
+
+const isSource = (file: string) =>
+  /\.[cm]?tsx?$/.test(file) &&
+  !/\.(test|spec)\.[cm]?tsx?$/.test(file) &&
+  !/(^|\/)(__tests__|__mocks__|test|tests)\//.test(file);
+
+/**
+ * Builds a TypeScript program from a snapshot. Files of the repository come from the snapshot and
+ * installed packages come from disk, so an old commit can be read without checking it out.
+ */
+export function loadProgram(root: string, snapshot: Snapshot, prefix: string) {
+  const base = `${root}/`;
+  const files = new Map([...snapshot].map(([file, text]) => [base + file, text]));
+
+  const directories = new Set([root]);
+  for (const file of files.keys()) {
+    for (let dir = posix.dirname(file); dir.length > root.length && !directories.has(dir); dir = posix.dirname(dir)) {
+      directories.add(dir);
+    }
+  }
+
+  const inRepository = (path: string) => path.startsWith(base) && !path.includes("/node_modules/");
+  const fileExists = (path: string) => (inRepository(path) ? files.has(path) : ts.sys.fileExists(path));
+  const readFile = (path: string) => (inRepository(path) ? files.get(path) : ts.sys.readFile(path));
+
+  const config = [`${base}${prefix}tsconfig.json`, `${base}tsconfig.json`].find((path) => files.has(path));
+  let options: ts.CompilerOptions = {};
+  if (config) {
+    const json = ts.parseConfigFileTextToJson(config, files.get(config)!).config ?? {};
+    const parser: ts.ParseConfigHost = {
+      useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+      readDirectory: () => [],
+      fileExists,
+      readFile,
+    };
+    options = ts.parseJsonConfigFileContent(json, parser, posix.dirname(config), undefined, config).options;
+  }
+
+  const esModules =
+    options.module === undefined ||
+    (options.module >= ts.ModuleKind.ES2015 && options.module <= ts.ModuleKind.ESNext);
+  options = {
+    ...options,
+    module: options.module ?? ts.ModuleKind.ESNext,
+    moduleResolution: options.moduleResolution ?? (esModules ? ts.ModuleResolutionKind.Bundler : undefined),
+    target: ts.ScriptTarget.ES2022,
+    lib: undefined,
+    types: [],
+    // Without null checks, an optional field looks the same as a required one.
+    strict: true,
+    strictNullChecks: true,
+    noEmit: true,
+    skipLibCheck: true,
+    incremental: false,
+    composite: false,
+  };
+
+  const host = ts.createCompilerHost(options, true);
+  host.getCurrentDirectory = () => root;
+  host.fileExists = fileExists;
+  host.readFile = readFile;
+  host.directoryExists = (dir) =>
+    dir.includes("/node_modules") || !`${dir}/`.startsWith(base)
+      ? ts.sys.directoryExists(dir)
+      : directories.has(dir.replace(/\/$/, ""));
+  host.getSourceFile = (fileName, version) => {
+    const text = readFile(fileName);
+    return text === undefined ? undefined : ts.createSourceFile(fileName, text, version, true);
+  };
+
+  const rootNames = [...snapshot.keys()]
+    .filter((file) => file.startsWith(prefix) && isSource(file))
+    .map((file) => base + file);
+  const program = ts.createProgram(rootNames, options, host);
+  const sources = rootNames.flatMap((name) => program.getSourceFile(name) ?? []);
+
+  return { program, sources };
+}
