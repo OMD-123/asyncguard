@@ -2,7 +2,8 @@ import { posix } from "node:path";
 import ts from "typescript";
 import type { Snapshot } from "./snapshot.ts";
 
-const isSource = (file: string) =>
+/** True for a file that is checked. Tests are not. */
+export const isSource = (file: string) =>
   /\.[cm]?tsx?$/.test(file) &&
   !/\.(test|spec)\.[cm]?tsx?$/.test(file) &&
   !/(^|\/)(__tests__|__mocks__|test|tests)\//.test(file);
@@ -11,7 +12,13 @@ const isSource = (file: string) =>
  * Builds a TypeScript program from a snapshot. Files of the repository come from the snapshot and
  * installed packages come from disk, so an old commit can be read without checking it out.
  */
-export function loadProgram(root: string, snapshot: Snapshot, prefix: string) {
+export function loadProgram(
+  root: string,
+  snapshot: Snapshot,
+  prefix: string,
+  /** Which files outside the snapshot may be read from disk. A server narrows this for code it does not trust. */
+  mayRead: (path: string) => boolean = () => true,
+) {
   const base = `${root}/`;
   const files = new Map([...snapshot].map(([file, text]) => [base + file, text]));
 
@@ -23,8 +30,10 @@ export function loadProgram(root: string, snapshot: Snapshot, prefix: string) {
   }
 
   const inRepository = (path: string) => path.startsWith(base) && !path.includes("/node_modules/");
-  const fileExists = (path: string) => (inRepository(path) ? files.has(path) : ts.sys.fileExists(path));
-  const readFile = (path: string) => (inRepository(path) ? files.get(path) : ts.sys.readFile(path));
+  const fileExists = (path: string) =>
+    inRepository(path) ? files.has(path) : mayRead(path) && ts.sys.fileExists(path);
+  const readFile = (path: string) =>
+    inRepository(path) ? files.get(path) : mayRead(path) ? ts.sys.readFile(path) : undefined;
 
   const config = [`${base}${prefix}tsconfig.json`, `${base}tsconfig.json`].find((path) => files.has(path));
   let options: ts.CompilerOptions = {};
@@ -64,7 +73,7 @@ export function loadProgram(root: string, snapshot: Snapshot, prefix: string) {
   host.readFile = readFile;
   host.directoryExists = (dir) =>
     dir.includes("/node_modules") || !`${dir}/`.startsWith(base)
-      ? ts.sys.directoryExists(dir)
+      ? mayRead(dir) && ts.sys.directoryExists(dir)
       : directories.has(dir.replace(/\/$/, ""));
   host.getSourceFile = (fileName, version) => {
     const text = readFile(fileName);

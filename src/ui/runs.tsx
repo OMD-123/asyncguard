@@ -3,8 +3,8 @@ import type { Outcome, Problem, SampleJob } from "../core/replay.ts";
 import type { Mode } from "./project/check.ts";
 
 export const modes: Record<Mode, { label: string; worker: string }> = {
-  waiting: { label: "Waiting jobs → new worker", worker: "new worker" },
-  new: { label: "New jobs → old worker", worker: "old worker" },
+  waiting: { label: "Waiting jobs, new code", worker: "new worker" },
+  new: { label: "New jobs, old code", worker: "old worker" },
 };
 
 const outcomes: Record<Outcome, string> = { ok: "Read OK", check: "Check", broken: "Broken" };

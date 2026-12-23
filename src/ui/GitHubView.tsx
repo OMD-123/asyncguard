@@ -15,8 +15,8 @@ export function GitHubView() {
   }
 
   return (
-    <div className="github-view">
-      <ul className="card facts">
+    <div className="github">
+      <ul className="panel facts">
         <li>
           <b>Marks the lines</b> that break, right in the pull request.
         </li>
@@ -31,7 +31,7 @@ export function GitHubView() {
         </li>
       </ul>
 
-      <figure className="card snippet">
+      <figure className="panel snippet">
         <figcaption>
           <span>.github/workflows/asyncguard.yml</span>
           <button type="button" className="btn small" onClick={copyWorkflow}>

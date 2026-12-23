@@ -3,6 +3,7 @@ import { replay, type SampleJob } from "../../core/replay.ts";
 import type { Finding, Level } from "../../core/types.ts";
 import { findUsage, type Usage } from "../../scan/find.ts";
 import { compareUsage, type Comparison, type JobContract } from "../../scan/report.ts";
+import { BULLMQ_TYPES } from "../../scan/stub.ts";
 import type { Files } from "./sample.ts";
 
 const ROOT = "/project";
@@ -17,17 +18,7 @@ interface Date { getTime(): number }
 interface Map<K, V> {} interface Set<T> {}
 interface Promise<T> {}`;
 
-const BULLMQ = `declare module "bullmq" {
-  export interface Job<T = any> { data: T; name: string }
-  export class Queue<T = any> {
-    constructor(name: string, options?: unknown);
-    add(name: string, data: T, options?: unknown): Promise<Job<T>>;
-    addBulk(jobs: { name: string; data: T }[]): Promise<Job<T>[]>;
-  }
-  export class Worker<T = any> {
-    constructor(name: string, processor: (job: Job<T>) => unknown, options?: unknown);
-  }
-}`;
+const BULLMQ = `declare module "bullmq" {\n${BULLMQ_TYPES}\n}`;
 
 const options: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,

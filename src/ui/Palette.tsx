@@ -1,10 +1,12 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 export interface Command {
   id: string;
   group: string;
   label: string;
+  /** Said quietly on the right. */
+  hint?: string;
   run: () => void;
 }
 
@@ -74,15 +76,15 @@ function Box({ onClose, commands }: Omit<Props, "open">) {
       role="dialog"
       aria-modal="true"
       aria-label="Commands"
-      initial={{ y: -12, scale: 0.98 }}
-      animate={{ y: 0, scale: 1 }}
-      exit={{ y: -8, scale: 0.98 }}
-      transition={{ type: "spring", stiffness: 500, damping: 38 }}
+      initial={{ y: -8 }}
+      animate={{ y: 0 }}
+      exit={{ y: -4 }}
+      transition={{ duration: 0.12 }}
     >
       <input
         ref={input}
         value={query}
-        placeholder="Type a command"
+        placeholder="Jump to a file, switch view or run an action"
         role="combobox"
         aria-expanded="true"
         aria-controls="commands"
@@ -95,17 +97,23 @@ function Box({ onClose, commands }: Omit<Props, "open">) {
       />
       <ul id="commands" role="listbox" ref={list}>
         {found.map((command, i) => (
-          <li
-            key={command.id}
-            id={`command-${command.id}`}
-            role="option"
-            aria-selected={i === active}
-            onMouseMove={() => setIndex(i)}
-            onClick={() => choose(command)}
-          >
-            <span>{command.label}</span>
-            <small>{command.group}</small>
-          </li>
+          <Fragment key={command.id}>
+            {command.group !== found[i - 1]?.group && (
+              <li className="group" role="presentation">
+                {command.group}
+              </li>
+            )}
+            <li
+              id={`command-${command.id}`}
+              role="option"
+              aria-selected={i === active}
+              onMouseMove={() => setIndex(i)}
+              onClick={() => choose(command)}
+            >
+              <span>{command.label}</span>
+              {command.hint && <small>{command.hint}</small>}
+            </li>
+          </Fragment>
         ))}
         {found.length === 0 && <li className="none">No command matches.</li>}
       </ul>

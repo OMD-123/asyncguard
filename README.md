@@ -1,45 +1,139 @@
 # AsyncGuard
 
-Checks whether a change can break BullMQ jobs that are already in a queue.
+**You deployed new code. The jobs in your queue were written by the old code.**
 
-## Try it
+AsyncGuard reads both versions of a [BullMQ](https://bullmq.io) project and tells you, before you
+merge, which jobs will break.
+
+![A real run: the check fails, an AI writes a fix, the checks pass and the waiting jobs run](docs/demo.gif)
+
+<sub>A real run on the built-in sample shop. The wait for the AI is sped up, and the AI does not find
+a fix every time. <a href="docs/demo.mp4">Video in full quality</a></sub>
+
+## The bug that type checks and tests miss
+
+At 17:00 your code puts this job in a queue:
+
+```json
+{ "orderId": "ord_1041", "customerId": "cus_1041", "amount": 499 }
+```
+
+No worker has picked it up yet. At 17:05 you deploy a small rename:
+
+```diff
+- await charge(job.data.customerId, job.data.amount);
++ await charge(job.data.customerId, job.data.amountInPaise);
+```
+
+```text
+          your code                 Redis
+17:00     old version  --adds-->    { amount: 499 }
+17:05     new version deployed      { amount: 499 }   still waiting
+17:06     new version  <--reads--   { amount: 499 }
+
+          job.data.amountInPaise is undefined
+```
+
+TypeScript is happy and the tests pass, because both only ever see the new code. A queue connects two
+versions of it.
+
+The same trap works in three directions, and AsyncGuard checks all of them:
+
+| Job written by | Read by | When it happens |
+| --- | --- | --- |
+| old code | new worker | jobs that are already waiting, delayed or retrying |
+| new code | old worker | during a rolling deploy |
+| new code | new worker | the producer and the worker in your own change disagree |
+
+It reports missing fields, changed types, removed workers, job names without a `case`, likely renames,
+and values that do not survive JSON (`Date`, `Map`, `Set`, `bigint`, functions).
+
+## See it in a minute
 
 ```
 npm install
 npm run demo
 ```
 
-The demo creates a small throwaway repository, renames a job field and checks it.
+The demo makes a throwaway repository, renames a job field and checks it. From its output, shortened:
 
-## Check your own project
+```text
+AsyncGuard: Unsafe to deploy
+Compared your files with main: 1 queue, 1 place that sends jobs, 1 worker.
 
-Build the command once:
+BREAKING  orders / process  worker.ts:4
+  New worker needs `amountInPaise`, but waiting jobs do not have it
+  ...
+  Fix: Make `amountInPaise` optional in the new worker and give it a fallback for old jobs.
+
+BREAKING  orders / process  api.ts:6
+  Old workers need `amount`, but new jobs do not send it
+  ...
+  Fix: Deploy every worker before any producer, or keep sending the field for one release.
+
+Release plan
+  1. Release 1: change only the worker so that it accepts both the old and the new data.
+  2. Deploy every worker. Leave the producers as they are.
+  3. Release 2: deploy the producers that send the new data.
+  4. Wait until no old job is left. Check waiting, delayed, repeating and failed jobs.
+  5. Release 3: remove support for the old data.
+```
+
+## The AI proposes, the checker decides
+
+`fix` asks a model (NVIDIA's Nemotron 3 Ultra or Claude Opus 5.5) to write the first release of your
+change: code that is safe to deploy now. The model never says when it is done. The checker does.
+
+```text
+  findings + the files around your queues
+                  |
+                  v
+               model  ----->  try_fix(edits)  ----->  checks  -- all pass -->  you read the diff
+                  ^                                     |
+                  +---------- why it failed ------------+
+```
+
+A fix is accepted only when:
+
+- no breaking change is left,
+- it compiles, with no new `any`, type assertion, `!` or `@ts-` comment,
+- the workers still understand what your change added, so the change was not just undone,
+- jobs that were sent before are still sent.
+
+The model gets four tries (six for Nemotron, which misses more often). Your files are only touched if
+you agree.
 
 ```
 npm run build:cli
+node dist-cli/cli.js fix --dir path/to/your/project
 ```
 
-Then point it at a Git repository that has its packages installed:
+Put one key in a `.env` file in the folder you run it from:
 
 ```
-node dist-cli/cli.js check --dir path/to/your/project
+NVIDIA_API_KEY=your-key       # https://build.nvidia.com
+ANTHROPIC_API_KEY=your-key    # https://platform.claude.com
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `--base <ref>` | Git ref that is deployed now. Default: `main` or `master` |
-| `--dir <path>` | Folder to check. Default: current folder |
-| `--format <type>` | `text`, `markdown` or `json` |
-| `--strict` | Also fail when something needs review |
+The model whose key is set is used, and Claude when both are. `--ai nemotron` or `--ai claude`
+chooses. For Claude you can also sign in with `ant auth login`, using Anthropic's
+[command line tool](https://github.com/anthropics/anthropic-cli/releases). `npm run demo:fix` tries it
+on the demo, and `--write` changes the files without asking.
 
-Exit code `0` means no breaking change was found, `1` means unsafe and `2` means the check could
-not run. It compares your working files, including uncommitted ones, with the base ref. It reads
-code and never runs it.
+> **Before you run it.** The source files around your queues are sent to Anthropic or NVIDIA, and are
+> listed first. The model can ask for other TypeScript and config files; files that Git ignores, such
+> as `.env`, are never sent. Each run counts against your account. NVIDIA's free access is a trial
+> with its own terms, so do not send it private code. No check can judge a value: `amount * 100` and
+> `amount` have the same type, so read the diff.
 
-## GitHub Action
+Real fixes have been run with Nemotron. The Claude path is tested with a stand-in model only.
 
-Checks every pull request, marks the lines that break, keeps one comment up to date and fails the
-check when the change is unsafe.
+## Use it
+
+### On every pull request
+
+It marks the lines that break, keeps one comment up to date and fails the check when the change is
+unsafe.
 
 1. In the project you want to check, copy [examples/asyncguard.yml](examples/asyncguard.yml) to
    `.github/workflows/asyncguard.yml`.
@@ -52,54 +146,122 @@ check when the change is unsafe.
 | `strict` | `false` | Also fail when something needs review |
 | `comment` | `true` | Write the result on the pull request |
 
-The output `verdict` is `safe`, `review`, `unsafe` or `empty`.
+The output `verdict` is `safe`, `review`, `unsafe` or `empty`. Install the project's packages before
+the action, as the example does (with pnpm or Yarn, change that step). Pull requests from forks get a
+read-only token, so there is no comment, but the line marks and the check result still appear.
 
-- Install the project's packages before the action, as the example does. With pnpm or Yarn, change
-  that step.
-- Pull requests from forks get a read-only token, so there is no comment. The line marks and the
-  check result still appear.
+### In the terminal
 
-## The screen
+Point it at a Git repository that has its packages installed:
 
 ```
-npm run dev
+npm run build:cli
+node dist-cli/cli.js check --dir path/to/your/project
 ```
 
-Open http://127.0.0.1:5173. The command center scans a small sample shop in your browser and shows:
+| Option | Meaning |
+| --- | --- |
+| `--base <ref>` | Git ref that is deployed now. Default: `main` or `master` |
+| `--dir <path>` | Folder to check. Default: current folder |
+| `--format <type>` | `text`, `markdown` or `json` |
+| `--strict` | Also fail when something needs review |
 
-- **Map:** producers, queues and workers, with the broken connection and the fields that changed.
-- **Code:** the sample files, deployed and changed side by side. Edit either and the map updates.
-- **Jobs:** sample jobs going through the old or new worker, and the data each one carries. The data
-  is made up from your types; it is not from a real queue.
-- **Plan:** the order to deploy in, and every finding.
-- **GitHub:** the workflow to copy.
+It compares your working files, uncommitted ones included, with the base ref. `check` sends nothing
+anywhere. Exit code `0` means no breaking change was found, `1` means unsafe and `2` means the check
+could not run.
 
-`Ctrl K` (`Cmd K` on a Mac) opens the command palette. Animations stop when your system asks for
-reduced motion.
+### In the browser
 
-The screen shows the sample project only. To check your own repository, use the command line or the
-GitHub Action.
+Needs Node 22.13 or newer, for its built-in SQLite.
 
-## What it checks
+```
+npm install
+npm run build
+npm start
+```
 
-- **Waiting jobs, new worker:** jobs queued by the old code are processed by the new code.
-- **New jobs, old worker:** old workers that are still running pick up new jobs.
-- **New jobs, new worker:** the producers and workers in your change agree with each other.
+Open http://localhost:8787.
 
-It reports missing fields, changed types, removed workers, job names without a `case`, likely
-renames, and values that do not survive JSON (`Date`, `Map`, `Set`, `bigint`, functions). Code it
-cannot read is marked for review and never reported as safe.
+- **Sample shop:** six files with queues, checked in your browser. Pick a change, or edit the files.
+- **Your repository:** press **New check** and paste a public GitHub repository or pull request.
 
-## Limits
+| View | Shows |
+| --- | --- |
+| Canvas (`1`) | Each file as a sheet on a desk, joined by the queues its jobs go through |
+| Ribbon (`2`) | The files side by side with added and removed lines |
+| Focus (`3`) | One file at a time, with the list of problems |
 
-- BullMQ only.
-- Queue names and job names must be written in the code. Names built at run time need review.
-- NestJS decorators (`@InjectQueue`, `@Processor`) are not supported yet.
-- Workers or producers in another repository are assumed to match the old code.
-- It cannot see a change in meaning with the same type, such as rupees to paise.
-- Tuples, recursive types, index signatures and `Record` are marked for review.
+The **Report** panel (`Ctrl B`) says whether the change is safe, shows a job that would fail, lists the
+fix in order and replays sample jobs through the old or new worker. The sample jobs are made up from
+your types; they are not read from a real queue. **Fix with AI** appears when the server has a key. In
+the sample you can put the fix in the editor and undo it; for a repository you can copy the new files,
+and nothing is written to GitHub. `Ctrl K` searches files and commands.
 
-## Code
+While working on the code, run `npm run server` and `npm run dev` separately, and the page updates as
+you save.
+
+## How it works
+
+```text
+  deployed ref  --+
+                  +-->  TypeScript checker  -->  job shapes per queue  -->  rules  -->  findings
+  your files    --+     Queue<T>, Worker<T>                                             + release plan
+```
+
+- **Code is read, never run.** That is why it can look at a repository you do not trust.
+- **Unknown is never safe.** What it cannot read is marked for review.
+- **The checker judges the model.** A fix that only silences the types is rejected.
+- **A small server.** No web framework: checks wait in a queue, run one at a time and are kept in
+  SQLite. Each one gets its own thread, a memory limit and two minutes.
+
+For repositories from the web page: only `github.com` over HTTPS; Git runs without a shell, a stored
+password or hooks, into a bare repository, so nothing is checked out; the download is deleted
+afterwards; and new checks and AI fixes are rate limited.
+
+## What it cannot see
+
+- A change in meaning with the same type, such as rupees to paise.
+- Code that does not type check. `check` compares the declared job types, so run your type check too.
+- Queue and job names built at run time. They are marked for review.
+- NestJS decorators (`@InjectQueue`, `@Processor`), for now.
+- Workers or producers in another repository. They are assumed to match the old code.
+- Tuples, recursive types, index signatures and `Record`. They are marked for review.
+- Queues other than BullMQ.
+
+<details>
+<summary>Server API, settings and safety limits</summary>
+
+| Request | Does |
+| --- | --- |
+| `POST /api/checks` | Queues a check: `{ "source", "base"?, "head"?, "folder"? }`. Answers `202` |
+| `GET /api/checks/:id` | The status and, when done, the result |
+| `GET /api/checks` | The history of this browser |
+| `DELETE /api/checks/:id` | Removes one |
+| `POST /api/fixes` | Asks the model for a fix: `{ "before", "after" }`, each a map of file to text |
+| `GET /api/fixes/:id` | The progress of a fix and, when done, the result |
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `8787` | Port to listen on |
+| `HOST` | `127.0.0.1` | Set to `0.0.0.0` to accept other computers |
+| `ASYNCGUARD_DATA` | `data/` | Folder for the database |
+| `ASYNCGUARD_AI` | by key | `claude`, `nemotron` or `off` |
+
+The server reads `NVIDIA_API_KEY` or `ANTHROPIC_API_KEY` from its environment or from `.env` in this
+folder. The key never reaches the page. A server that other computers can reach spends your credits for
+whoever uses it, so there the AI fix stays off unless `ASYNCGUARD_AI` names a model.
+
+At most 10 new checks a minute from one address, and 10 waiting. At most 3 AI fixes a minute and 3
+waiting; one fix is at most 300,000 characters of TypeScript and 15 minutes.
+
+The database keeps each result with the source of the files around the queues. The history belongs to a
+random id kept in the browser. It is not a sign-in: anyone who has the address of a check can open it.
+Add real sign-in before putting this on the internet for other people's private work.
+
+</details>
+
+<details>
+<summary>Where things are in the code</summary>
 
 | File | Purpose |
 | --- | --- |
@@ -109,12 +271,21 @@ cannot read is marked for review and never reported as safe.
 | `src/scan/snapshot.ts` | Reads files from Git and from disk |
 | `src/core/compare.ts` | Compatibility rules and release plan |
 | `src/core/replay.ts` | Makes sample jobs and reads them as a worker would |
+| `src/agent/agent.ts` | What the model is told, its tools and the retry loop |
+| `src/agent/nemotron.ts`, `claude.ts` | How each model is reached |
+| `src/agent/verify.ts` | Decides whether a proposed fix is really safe |
+| `src/agent/command.ts` | `asyncguard fix`: shows the diff and writes the files |
 | `action.yml`, `src/github/` | The GitHub Action and its pull request comment |
-| `src/App.tsx`, `src/ui/` | The screen |
-| `src/ui/project/` | The sample project and the in-browser scan |
-| `test/` | Engine, repository and action tests |
+| `src/server/` | The web server: downloads two commits, checks them, keeps history |
+| `src/App.tsx`, `src/ui/` | The web page |
+| `test/` | Engine, repository, action, server and agent tests |
+
+</details>
+
+## Tests
 
 ```
-npm test          # all tests
-npm run build     # the screen, in dist/
+npm test
 ```
+
+No test needs a key or costs money.

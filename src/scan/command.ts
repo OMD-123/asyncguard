@@ -9,18 +9,25 @@ const help = `AsyncGuard: does your change break BullMQ jobs that are already qu
 
 Usage
   asyncguard check [options]
+  asyncguard fix [options]     Ask an AI for a fix, and check it
 
 Options
   --base <ref>      Git ref that is deployed now (default: main or master)
   --dir <path>      Folder to check (default: current folder)
-  --format <type>   text, markdown or json (default: text)
-  --strict          Also fail when something needs review
+  --format <type>   check: text, markdown or json (default: text)
+  --strict          check: also fail when something needs review
+  --write           fix: change your files without asking
+  --ai <name>       fix: claude or nemotron (default: the one whose key is set)
   -h, --help        Show this help
 
+fix sends the source files around your queues to Anthropic (claude) or NVIDIA (nemotron), and each run
+counts against your account. It needs ANTHROPIC_API_KEY or NVIDIA_API_KEY (also read from a .env file
+here). Claude also works with \`ant auth login\`.
+
 Exit code
-  0  no breaking change found
-  1  unsafe to deploy (with --strict, also needs review)
-  2  the check could not run`;
+  0  no breaking change found, or the fix passed every check
+  1  unsafe to deploy (with --strict, also needs review), or no fix passed
+  2  the command could not run`;
 
 const colour: Record<Level, "red" | "yellow" | "green"> = { breaking: "red", review: "yellow", safe: "green" };
 
@@ -70,8 +77,28 @@ function defaultBase(root: string): string {
   return found;
 }
 
-/** Runs the command line and returns the exit code. */
-export function run(argv: string[], write: (text: string) => void, fail = write): number {
+const message = (error: unknown) => `asyncguard: ${error instanceof Error ? error.message : String(error)}`;
+
+async function fix(
+  options: { dir: string; base?: string; write: boolean; ai?: string },
+  write: (text: string) => void,
+  fail: (text: string) => void,
+): Promise<number> {
+  try {
+    // Loaded here so that `check` does not need the Claude SDK.
+    const { runFix, confirmInTerminal } = await import("../agent/command.ts");
+    const dir = resolve(options.dir);
+    const base = options.base ?? defaultBase(locate(dir).root);
+    const confirm = process.stdin.isTTY && process.stdout.isTTY ? confirmInTerminal : undefined;
+    return await runFix({ dir, base, write: options.write, ai: options.ai, confirm }, write);
+  } catch (error) {
+    fail(message(error));
+    return 2;
+  }
+}
+
+/** Runs the command line and returns the exit code. Only `fix` has to wait for it. */
+export function run(argv: string[], write: (text: string) => void, fail = write): number | Promise<number> {
   try {
     const { values, positionals } = parseArgs({
       args: argv,
@@ -81,6 +108,8 @@ export function run(argv: string[], write: (text: string) => void, fail = write)
         dir: { type: "string", default: "." },
         format: { type: "string", default: "text" },
         strict: { type: "boolean", default: false },
+        write: { type: "boolean", default: false },
+        ai: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -88,6 +117,7 @@ export function run(argv: string[], write: (text: string) => void, fail = write)
       write(help);
       return 0;
     }
+    if (positionals.join(" ") === "fix") return fix(values, write, fail);
     if (positionals.join(" ") !== "check") throw new Error("Unknown command. Run `asyncguard --help`.");
     const format = { text: asText, markdown: asMarkdown, json: (r: ScanReport) => JSON.stringify(r, null, 2) }[
       values.format
@@ -101,7 +131,7 @@ export function run(argv: string[], write: (text: string) => void, fail = write)
 
     return report.verdict === "unsafe" || (values.strict && report.verdict === "review") ? 1 : 0;
   } catch (error) {
-    fail(`asyncguard: ${error instanceof Error ? error.message : String(error)}`);
+    fail(message(error));
     return 2;
   }
 }

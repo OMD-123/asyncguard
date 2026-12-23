@@ -2,3 +2,5 @@ node_modules/
 dist/
 dist-cli/
 .env
+dist-server/
+data/

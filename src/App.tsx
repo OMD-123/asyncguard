@@ -1,33 +1,25 @@
-import { useReducedMotion } from "motion/react";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import type { CheckRecord } from "./check-result.ts";
 import type { Finding } from "./core/types.ts";
 import { toMarkdown } from "./text.ts";
-import { CodeView } from "./ui/CodeView.tsx";
-import { GitHubView } from "./ui/GitHubView.tsx";
-import { queueOf, check, place, sampleRuns, type Mode } from "./ui/project/check.ts";
-import { deployed, scenarios, type Files } from "./ui/project/sample.ts";
-import { Icon, type IconName } from "./ui/icons.tsx";
-import { Inspector } from "./ui/Inspector.tsx";
-import { JobsView } from "./ui/JobsView.tsx";
-import { MapView } from "./ui/MapView.tsx";
+import { api } from "./ui/api.ts";
+import { Canvas } from "./ui/Canvas.tsx";
+import { GitHubDialog, History, NewCheck } from "./ui/Dialogs.tsx";
+import { FixCard } from "./ui/FixCard.tsx";
+import { Focus } from "./ui/Focus.tsx";
+import { Header, lenses, type Lens } from "./ui/Header.tsx";
+import { Landing } from "./ui/Landing.tsx";
+import { build, type Files } from "./ui/model.ts";
 import { Palette, type Command } from "./ui/Palette.tsx";
-import { PlanView } from "./ui/PlanView.tsx";
-import { River } from "./ui/River.tsx";
-import { modes } from "./ui/runs.tsx";
-import { Summary, verdicts } from "./ui/Summary.tsx";
+import { Panel, type Tab } from "./ui/Panel.tsx";
+import { check, place, sampleRuns, type Mode, type Result } from "./ui/project/check.ts";
+import { deployed, scenarios } from "./ui/project/sample.ts";
+import { Ribbon } from "./ui/Ribbon.tsx";
 import { useClock } from "./ui/useClock.ts";
-
-type View = "map" | "code" | "jobs" | "plan" | "github";
-
-const views: { id: View; label: string; title: string; icon: IconName }[] = [
-  { id: "map", label: "Map", title: "Command Center", icon: "map" },
-  { id: "code", label: "Code", title: "Code", icon: "code" },
-  { id: "jobs", label: "Jobs", title: "Job inspector", icon: "jobs" },
-  { id: "plan", label: "Plan", title: "Release plan", icon: "plan" },
-  { id: "github", label: "GitHub", title: "GitHub Action", icon: "branch" },
-];
+import { useFix } from "./ui/useFix.ts";
 
 const STORAGE_KEY = "asyncguard.project";
+const THEME_KEY = "asyncguard.theme";
 
 interface Project {
   before: Files;
@@ -48,30 +40,60 @@ function loadProject(): Project {
   return fresh;
 }
 
+function loadTheme(): "dark" | "light" {
+  try {
+    return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
 const same = (a: Files, b: Files) => Object.keys(b).every((name) => a[name] === b[name]);
 
-/** What is selected. Anything left out follows the most serious finding. */
+/** The address bar holds the view and, for a repository check, which one. */
+interface Route {
+  view: Lens | "home";
+  check?: string;
+}
+
+function readRoute(): Route {
+  const [, id, view] = /^#\/(?:check\/([0-9a-f-]{36})\/?)?(canvas|ribbon|focus)?/.exec(location.hash) ?? [];
+  return { view: (view as Lens | undefined) ?? (id ? "canvas" : "home"), ...(id ? { check: id } : {}) };
+}
+
+const hashOf = ({ view, check }: Route) =>
+  check ? `#/check/${check}/${view === "home" ? "canvas" : view}` : view === "home" ? "#/" : `#/${view}`;
+
+/** What is picked for the replay. Anything left out follows the most serious finding. */
 interface Choice {
   job?: string;
   mode?: Mode;
-  node?: string;
-  finding?: string;
   run?: number;
 }
 
 export function App() {
+  const [route, setRoute] = useState(readRoute);
   const [project, setProject] = useState(loadProject);
-  const [view, setView] = useState<View>("map");
-  const [choice, setChoice] = useState<Choice>({});
-  const [file, setFile] = useState("jobs.ts");
-  const [zoom, setZoom] = useState(1);
+  const [record, setRecord] = useState<CheckRecord>();
+  const [failure, setFailure] = useState<string>();
+  const [theme, setTheme] = useState(loadTheme);
+  const [panel, setPanel] = useState<Tab | undefined>(() => (window.innerWidth >= 1100 ? "report" : undefined));
+  const [dialog, setDialog] = useState<"new" | "history" | "github">();
   const [palette, setPalette] = useState(false);
+  const [file, setFile] = useState("jobs.ts");
+  const [spot, setSpot] = useState<string>();
+  const [choice, setChoice] = useState<Choice>({});
   const [copy, setCopy] = useState("Copy report");
-  const reduced = useReducedMotion();
+
+  const { view } = route;
+  const saved = route.check && record?.id === route.check ? record.result : undefined;
+  const loading = !!route.check && !saved;
 
   const input = useDeferredValue(project);
-  const result = useMemo(() => check(input.before, input.after), [input]);
-  const checkedAt = useMemo(() => (result ? new Date().toLocaleTimeString([], { hour12: false }) : ""), [result]);
+  const sample = useMemo(() => check(input.before, input.after), [input]);
+  const result: Result = saved ?? sample;
+  const files: Project = saved ?? input;
+  const desk = useMemo(() => build(result, files.before, files.after), [result, files.before, files.after]);
 
   const attention = result.findings.filter((f) => f.level !== "safe");
   const job =
@@ -80,10 +102,52 @@ export function App() {
   const mode: Mode =
     choice.mode ?? (about.length > 0 && about.every((f) => f.direction === "new-jobs") ? "new" : "waiting");
   const runs = useMemo(() => sampleRuns(result.contracts.find((c) => c.job === job)), [result, job])[mode];
-  const clock = useClock(runs.length, `${job}|${mode}|${JSON.stringify(runs)}`);
-  const selected = result.findings.find((f) => f.id === choice.finding);
-  const { title, state } = verdicts[result.verdict];
+  const clock = useClock(runs.length, `${panel}|${job}|${mode}|${JSON.stringify(runs)}`);
   const current = scenarios.find((s) => same(input.before, deployed) && same(input.after, s.files));
+  const unsafe = !loading && result.verdict === "unsafe";
+  const fix = useFix(files.before, files.after, unsafe);
+  const fixable = unsafe || !!fix.run;
+  const applyFix = route.check
+    ? undefined
+    : (changed: Files) => {
+        setProject((p) => ({ ...p, after: { ...p.after, ...changed } }));
+        setSpot(undefined);
+        setChoice({});
+      };
+  const shownFile = desk.sheets.some((s) => s.file === file) ? file : (desk.sheets.find((s) => s.changed)?.file ?? desk.sheets[0]?.file ?? "");
+
+  function go(next: Route) {
+    if (hashOf(next) !== location.hash) history.pushState(null, "", hashOf(next));
+    setRoute(next);
+  }
+
+  useEffect(() => {
+    const back = () => setRoute(readRoute());
+    window.addEventListener("popstate", back);
+    window.addEventListener("hashchange", back);
+    return () => {
+      window.removeEventListener("popstate", back);
+      window.removeEventListener("hashchange", back);
+    };
+  }, []);
+
+  useEffect(() => {
+    const id = route.check;
+    setFailure(undefined);
+    if (!id || record?.id === id) return;
+    let wanted = true;
+    api.get(id).then(
+      (found) => {
+        if (!wanted) return;
+        if (found.result) setRecord(found);
+        else setFailure(found.error ?? "This check has not finished yet. Open it from the history later.");
+      },
+      (error: Error) => wanted && setFailure(error.message),
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [route.check, record?.id]);
 
   useEffect(() => {
     try {
@@ -91,45 +155,72 @@ export function App() {
     } catch {
       // Not saving is acceptable.
     }
-    setCopy("Copy report");
   }, [project]);
+
+  useEffect(() => setCopy("Copy report"), [result]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Not saving is acceptable.
+    }
+  }, [theme]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) {
+        if (key === "k") setPalette((open) => !open);
+        else if (key === "b") setPanel((tab) => (tab ? undefined : "report"));
+        else return;
         event.preventDefault();
-        setPalette((open) => !open);
+        return;
       }
+      if (event.altKey || (event.target as HTMLElement).closest("input, textarea, select, dialog")) return;
+      const lens = lenses[Number(event.key) - 1];
+      if (!lens) return;
+      // Otherwise the view button clicked before keeps its ring and looks selected.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      go({ ...readRoute(), view: lens.id });
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
 
-  function open(next: View) {
-    setView(next);
-    window.scrollTo(0, 0);
-  }
-
-  function load(next: Project) {
-    setProject(next);
-    setFile(Object.keys(next.after).find((name) => next.before[name] !== next.after[name]) ?? "jobs.ts");
+  function openSample(id: string) {
+    const scenario = scenarios.find((s) => s.id === id);
+    if (!scenario) return;
+    setProject({ before: deployed, after: scenario.files });
+    setFile(Object.keys(scenario.files).find((name) => deployed[name] !== scenario.files[name]) ?? "jobs.ts");
+    setSpot(undefined);
     setChoice({});
-    setZoom(1);
+    setDialog(undefined);
+    go({ view: view === "home" ? "canvas" : view });
   }
 
-  function selectFinding(finding: Finding) {
-    setChoice({
-      job: finding.job,
-      mode: finding.direction === "new-jobs" ? "new" : "waiting",
-      finding: finding.id,
-    });
-    const spot = place(finding.location);
-    if (spot) setFile(spot.file);
+  function openCheck(found: CheckRecord | string) {
+    if (typeof found !== "string") setRecord(found);
+    setSpot(undefined);
+    setChoice({});
+    setDialog(undefined);
+    setPanel("report");
+    go({ view: "canvas", check: typeof found === "string" ? found : found.id });
   }
 
-  function showCode(name?: string) {
-    if (name) setFile(name);
-    open("code");
+  function openFile(name: string) {
+    setFile(name);
+    setSpot(undefined);
+    go({ ...route, view: "focus" });
+  }
+
+  function showFinding(finding: Finding) {
+    setChoice({ job: finding.job, mode: finding.direction === "new-jobs" ? "new" : "waiting" });
+    const found = place(finding.location);
+    if (found) setFile(found.file);
+    setSpot(finding.location);
+    go({ ...route, view: "focus" });
   }
 
   async function copyReport() {
@@ -142,193 +233,144 @@ export function App() {
   }
 
   const commands: Command[] = [
-    ...views.map((v) => ({ id: `view-${v.id}`, group: "Go to", label: v.title, run: () => open(v.id) })),
+    ...desk.sheets.map((s) => ({
+      id: `file-${s.file}`,
+      group: "Files",
+      label: s.file,
+      hint: s.about,
+      run: () => openFile(s.file),
+    })),
+    ...lenses.map((lens, i) => ({
+      id: `view-${lens.id}`,
+      group: "Views",
+      label: lens.label,
+      hint: String(i + 1),
+      run: () => go({ ...route, view: lens.id }),
+    })),
+    ...attention.map((f) => ({
+      id: `finding-${f.id}`,
+      group: "Problems",
+      label: f.title.replaceAll("`", ""),
+      run: () => showFinding(f),
+    })),
     ...scenarios.map((s) => ({
       id: `scenario-${s.id}`,
-      group: "Try a change",
+      group: "Sample changes",
       label: s.label,
-      run: () => load({ before: deployed, after: s.files }),
+      run: () => openSample(s.id),
     })),
-    ...result.findings.map((f) => ({
-      id: `finding-${f.id}`,
-      group: "Finding",
-      label: f.title.replaceAll("`", ""),
-      run: () => {
-        selectFinding(f);
-        open("code");
-      },
-    })),
-    ...(["waiting", "new"] as const).map((value) => ({
-      id: `mode-${value}`,
-      group: "Replay",
-      label: modes[value].label,
-      run: () => setChoice({ ...choice, mode: value }),
-    })),
-    { id: "copy", group: "Report", label: "Copy report as Markdown", run: copyReport },
-    { id: "reset", group: "Sample", label: "Reset the sample project", run: () => load(fresh) },
+    ...(unsafe && typeof fix.ai === "object"
+      ? [{ id: "fix", group: "Actions", label: "Fix with AI", run: () => (setPanel("report"), go({ ...route, view: view === "home" ? "canvas" : view }), void fix.start()) }]
+      : []),
+    { id: "new", group: "Actions", label: "Check a GitHub repository", run: () => setDialog("new") },
+    { id: "history", group: "Actions", label: "History of checks", run: () => setDialog("history") },
+    { id: "replay", group: "Actions", label: "Replay sample jobs", run: () => (setPanel("replay"), go({ ...route, view: view === "home" ? "canvas" : view })) },
+    { id: "copy", group: "Actions", label: "Copy the report as Markdown", run: copyReport },
+    { id: "github", group: "Actions", label: "Run it on every pull request", run: () => setDialog("github") },
+    { id: "theme", group: "Actions", label: "Switch between light and dark", run: () => setTheme(theme === "dark" ? "light" : "dark") },
+    { id: "reset", group: "Actions", label: "Reset the sample project", run: () => openSample("rename") },
   ];
 
-  const badges: Partial<Record<View, number>> = { plan: attention.length };
-
   return (
-    <div className="app">
-      <nav className="rail" aria-label="Views">
-        <span className="logo" title="AsyncGuard">
-          <Icon name="shield" size={20} />
-        </span>
-        {views.map((v) => (
-          <button key={v.id} type="button" aria-current={view === v.id} onClick={() => open(v.id)}>
-            <Icon name={v.icon} size={19} />
-            <span>{v.label}</span>
-            {!!badges[v.id] && <b className={state}>{badges[v.id]}</b>}
-          </button>
-        ))}
-        <p className="local">
-          <i className="dot" /> local
-        </p>
-      </nav>
-
-      <Summary
-        result={result}
-        selected={choice.finding}
+    <div className={view === "home" ? "app" : "app workspace"}>
+      <Header
+        view={view}
+        onView={(next) => go(next === "home" ? { view: "home" } : { ...route, view: next })}
+        project={{
+          sample: current?.id,
+          check: route.check ? (saved ? `${record!.repo}, ${record!.label}` : "Repository check") : undefined,
+        }}
+        onSample={openSample}
         onSearch={() => setPalette(true)}
-        onFinding={(f) => {
-          selectFinding(f);
-          if (view === "plan" || view === "github") open("code");
-        }}
-        onEvidence={() => {
-          if (attention[0]) selectFinding(attention[0]);
-          open("code");
-        }}
+        onHistory={() => setDialog("history")}
+        theme={theme}
+        onTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+        panel={!!panel}
+        onPanel={() => setPanel(panel ? undefined : "report")}
+        onNew={() => setDialog("new")}
       />
 
-      <main className="stage">
-        <header className="top">
-          <div>
-            <h1>
-              {views.find((v) => v.id === view)!.title}
-              <span className={`tag ${state}`}>{title}</span>
-            </h1>
-            <p className="sub">
-              <i className="dot ok" /> checked in your browser · {checkedAt}
-            </p>
-          </div>
-          <div className="tools">
-            {view === "map" && (
-              <div className="zoom" role="group" aria-label="Zoom">
-                <button type="button" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(0.6, z - 0.2))}>
-                  <Icon name="minus" size={15} />
-                </button>
-                <span>{Math.round(zoom * 100)}%</span>
-                <button type="button" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(1.8, z + 0.2))}>
-                  <Icon name="plus" size={15} />
-                </button>
-              </div>
+      {view === "home" ? (
+        <Landing onSample={openSample} onNew={() => setDialog("new")} onGitHub={() => setDialog("github")} />
+      ) : loading ? (
+        <main className="waiting" role="status">
+          <p>{failure ?? "Opening the check…"}</p>
+          {failure && (
+            <button type="button" className="btn" onClick={() => go({ view: "canvas" })}>
+              Go to the sample
+            </button>
+          )}
+        </main>
+      ) : (
+        <div className="work">
+          <main>
+            {desk.sheets.length === 0 ? (
+              <p className="nothing">No BullMQ queues were found in this check.</p>
+            ) : view === "canvas" ? (
+              <Canvas key={route.check ?? "sample"} sheets={desk.sheets} threads={desk.threads} onOpen={openFile} />
+            ) : view === "ribbon" ? (
+              <Ribbon
+                sheets={desk.sheets}
+                threads={desk.threads}
+                before={files.before}
+                after={files.after}
+                findings={result.findings}
+                onOpen={openFile}
+              />
+            ) : (
+              <Focus
+                sheets={desk.sheets}
+                threads={desk.threads}
+                before={route.check ? files.before : project.before}
+                after={route.check ? files.after : project.after}
+                findings={result.findings}
+                file={shownFile}
+                location={spot}
+                onFile={openFile}
+                onFinding={showFinding}
+                onEdit={
+                  route.check
+                    ? undefined
+                    : (side, name, text) => {
+                        setProject((p) => ({ ...p, [side]: { ...p[side], [name]: text } }));
+                        setSpot(undefined);
+                        setChoice({});
+                      }
+                }
+              />
             )}
-            <button type="button" className="btn square" aria-label="Reset the sample project" title="Reset the sample project" onClick={() => load(fresh)}>
-              <Icon name="reset" size={16} />
-            </button>
-            <button type="button" className="btn" onClick={copyReport}>
-              <Icon name="copy" size={14} /> {copy}
-            </button>
-          </div>
-        </header>
-
-        <div className="scenarios" role="group" aria-label="Try a change">
-          <span className="label">Try a change</span>
-          {scenarios.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              aria-pressed={current?.id === s.id}
-              onClick={() => load({ before: deployed, after: s.files })}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        {result.notes.length > 0 && view !== "plan" && (
-          <button type="button" className="banner" onClick={() => open("plan")}>
-            {result.notes[0]!.replaceAll("`", "")}
-          </button>
-        )}
-
-        <div className="view">
-          {view === "map" && (
-            <MapView
+          </main>
+          {panel && (
+            <Panel
+              tab={panel}
+              onTab={setPanel}
+              onClose={() => setPanel(undefined)}
               result={result}
-              selected={choice.node}
-              queue={job?.split(" / ")[0]}
-              zoom={zoom}
-              moving={!reduced}
-              onSelect={(n) => {
-                const first =
-                  attention.find((f) => queueOf(f) === n.queue)?.job ??
-                  result.jobs.find((j) => j.split(" / ")[0] === n.queue);
-                setChoice({ node: n.id, job: first });
-              }}
-              inspector={(shown) =>
-                shown && <Inspector node={shown} result={result} onPlan={() => open("plan")} onCode={showCode} />
-              }
-            />
-          )}
-          {view === "code" && (
-            <CodeView
-              before={project.before}
-              after={project.after}
-              file={file}
-              onFile={setFile}
-              onEdit={(side, text) => {
-                const name = file in project.after ? file : "jobs.ts";
-                setProject((p) => ({ ...p, [side]: { ...p[side], [name]: text } }));
-                setChoice({});
-              }}
-              findings={result.findings}
-              selected={selected}
-            />
-          )}
-          {view === "jobs" && (
-            <JobsView
-              job={job}
-              mode={mode}
-              runs={runs}
-              tick={clock.tick}
-              picked={choice.run}
-              onPick={(run) => setChoice({ ...choice, job, mode, run })}
-            />
-          )}
-          {view === "plan" && (
-            <PlanView
-              result={result}
+              onFinding={showFinding}
+              fix={fixable && <FixCard fix={fix} after={files.after} onApply={applyFix} />}
               copy={copy}
               onCopy={copyReport}
-              onFinding={(f) => {
-                selectFinding(f);
-                open("code");
+              replay={{
+                job,
+                jobs: result.jobs,
+                onJob: (name) => setChoice({ job: name }),
+                mode,
+                onMode: (value) => setChoice({ ...choice, job, mode: value }),
+                runs,
+                tick: clock.tick,
+                onReplay: clock.replay,
+                picked: choice.run,
+                onPick: (run) => setChoice({ ...choice, job, mode, run }),
               }}
             />
           )}
-          {view === "github" && <GitHubView />}
         </div>
-      </main>
-
-      <River
-        job={job}
-        jobs={result.jobs}
-        onJob={(name) => setChoice({ job: name })}
-        mode={mode}
-        onMode={(value) => setChoice({ ...choice, job, mode: value })}
-        runs={runs}
-        tick={clock.tick}
-        onReplay={clock.replay}
-        onOpen={(run) => {
-          setChoice({ ...choice, job, mode, run });
-          open("jobs");
-        }}
-      />
+      )}
 
       <Palette open={palette} onClose={() => setPalette(false)} commands={commands} />
+      {dialog === "new" && <NewCheck onClose={() => setDialog(undefined)} onDone={openCheck} onSample={openSample} />}
+      {dialog === "history" && <History onClose={() => setDialog(undefined)} onOpen={openCheck} />}
+      {dialog === "github" && <GitHubDialog onClose={() => setDialog(undefined)} />}
     </div>
   );
 }

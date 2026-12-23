@@ -13,9 +13,10 @@ export interface ScanReport extends Report {
   unchanged: boolean;
 }
 
-function analyse(root: string, files: Snapshot, prefix: string): Usage {
-  const { program, sources } = loadProgram(root, files, prefix);
-  const usage = findUsage(program.getTypeChecker(), sources, root);
+/** Reads the queues, producers and workers of one version of the code. */
+export function analyse(root: string, files: Snapshot, prefix: string, mayRead?: (path: string) => boolean) {
+  const { program, sources } = loadProgram(root, files, prefix, mayRead);
+  const usage: Usage = findUsage(program.getTypeChecker(), sources, root);
   for (const source of sources) {
     if (program.getSyntacticDiagnostics(source).length > 0) {
       usage.gaps.push(`${source.fileName.slice(root.length + 1)}: has a syntax error.`);
@@ -29,7 +30,7 @@ function analyse(root: string, files: Snapshot, prefix: string): Usage {
   if (imports && !program.getSourceFiles().some((s) => s.fileName.includes("/node_modules/bullmq/"))) {
     usage.gaps.push("BullMQ is not installed here, so some queues may be missed. Run `npm install` first.");
   }
-  return usage;
+  return { usage, program, sources };
 }
 
 /** Compares the BullMQ jobs of the working files with those of a base commit. */
@@ -40,8 +41,8 @@ export function scan({ dir, base }: { dir: string; base: string }): ScanReport {
   const unchanged =
     committed.size === current.size && [...current].every(([file, text]) => committed.get(file) === text);
 
-  const old = analyse(root, committed, prefix);
-  const next = analyse(root, current, prefix);
+  const old = analyse(root, committed, prefix).usage;
+  const next = analyse(root, current, prefix).usage;
   const { contracts, ...report } = compareUsage(old, next);
   const queues = new Set([old.producers, old.workers, next.producers, next.workers].flat().map((item) => item.queue));
 
