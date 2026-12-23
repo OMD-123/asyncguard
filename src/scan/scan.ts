@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { Report } from "../core/types.ts";
 import { findUsage, type Usage } from "./find.ts";
-import { loadProgram } from "./program.ts";
+import { loadProgram, type Parsed } from "./program.ts";
 import { compareUsage } from "./report.ts";
 import { locate, readCommit, readWorkingTree, type Snapshot } from "./snapshot.ts";
 
@@ -14,8 +14,14 @@ export interface ScanReport extends Report {
 }
 
 /** Reads the queues, producers and workers of one version of the code. */
-export function analyse(root: string, files: Snapshot, prefix: string, mayRead?: (path: string) => boolean) {
-  const { program, sources } = loadProgram(root, files, prefix, mayRead);
+export function analyse(
+  root: string,
+  files: Snapshot,
+  prefix: string,
+  mayRead?: (path: string) => boolean,
+  parsed?: Parsed,
+) {
+  const { program, sources } = loadProgram(root, files, prefix, mayRead, parsed);
   const usage: Usage = findUsage(program.getTypeChecker(), sources, root);
   for (const source of sources) {
     if (program.getSyntacticDiagnostics(source).length > 0) {
@@ -41,8 +47,9 @@ export function scan({ dir, base }: { dir: string; base: string }): ScanReport {
   const unchanged =
     committed.size === current.size && [...current].every(([file, text]) => committed.get(file) === text);
 
-  const old = analyse(root, committed, prefix).usage;
-  const next = analyse(root, current, prefix).usage;
+  const parsed: Parsed = new Map();
+  const old = analyse(root, committed, prefix, undefined, parsed).usage;
+  const next = analyse(root, current, prefix, undefined, parsed).usage;
   const { contracts, ...report } = compareUsage(old, next);
   const queues = new Set([old.producers, old.workers, next.producers, next.workers].flat().map((item) => item.queue));
 

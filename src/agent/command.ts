@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { dirname, join, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { styleText } from "node:util";
+import type { Parsed } from "../scan/program.ts";
 import { compareUsage } from "../scan/report.ts";
 import { analyse } from "../scan/scan.ts";
 import { locate, readCommit, readWorkingTree, type Snapshot } from "../scan/snapshot.ts";
@@ -72,7 +73,8 @@ export function writeFiles(root: string, before: Snapshot, after: Snapshot, file
 /** `asyncguard fix`: returns 0 when there is nothing to fix or the fix passed, and 1 when none did. */
 export async function runFix(options: FixOptions, print: (text: string) => void, ask?: Ask): Promise<number> {
   const { root, prefix } = locate(options.dir);
-  const version = (files: Snapshot) => ({ files, analysis: analyse(root, files, prefix) });
+  const parsed: Parsed = new Map();
+  const version = (files: Snapshot) => ({ files, analysis: analyse(root, files, prefix, undefined, parsed) });
   const deployed = version(readCommit(root, options.base));
   const changed = version(readWorkingTree(root));
   const report = compareUsage(deployed.analysis.usage, changed.analysis.usage);
@@ -93,7 +95,7 @@ export async function runFix(options: FixOptions, print: (text: string) => void,
   let outcome: Awaited<ReturnType<typeof runAgent>>;
   try {
     const log = (line: string) => print(printable(line));
-    outcome = await runAgent({ root, prefix, deployed, changed, report }, ask, log, who.tries, who);
+    outcome = await runAgent({ root, prefix, deployed, changed, report, parsed }, ask, log, who.tries, who);
   } catch (error) {
     if (error instanceof Anthropic.CredentialsError) {
       throw new Error(

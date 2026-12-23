@@ -3,7 +3,6 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 import { chooseProvider, describe, hasKey, loadKey } from "../agent/provider.ts";
 import type { CheckResult, FixResult } from "../check-result.ts";
 import { createHandler } from "./app.ts";
@@ -13,33 +12,26 @@ import { fetchCommits, Refused } from "./github.ts";
 import type { Inspection } from "./inspect.ts";
 import { createQueue, type Work } from "./queue.ts";
 import { Store } from "./store.ts";
+import { createTurns, heapFor, inThread } from "./threads.ts";
 
 const TIME_LIMIT = 120_000;
 const FIX_TIME_LIMIT = 15 * 60_000;
 const project = fileURLToPath(new URL("../../", import.meta.url));
+const heap = heapFor();
+const turns = createTurns();
 
-/** Type checks in a worker thread with its own memory limit, and stops it when it takes too long. */
-function inWorker(data: Inspection) {
-  return new Promise<CheckResult>((done, fail) => {
-    const worker = new Worker(new URL("./analyse.worker.js", import.meta.url), {
-      workerData: data,
-      resourceLimits: { maxOldGenerationSizeMb: 1024 },
-    });
-    const timer = setTimeout(() => {
-      fail(new Refused("The check took more than two minutes. Name the folder that has the queues."));
-      void worker.terminate();
-    }, TIME_LIMIT);
-    worker.on("message", (message: { result?: CheckResult; error?: string }) => {
-      if (message.result) done(message.result);
-      else fail(new Refused(message.error ?? "The code could not be read."));
-    });
-    worker.on("error", (error) => fail(new Refused(`The code could not be read: ${error.message}`)));
-    worker.on("exit", () => {
-      clearTimeout(timer);
-      fail(new Refused("The check stopped before it finished."));
-    });
+/** Type checks in a worker thread, away from the request loop. */
+const analyse = (data: Inspection) =>
+  inThread<CheckResult>({
+    file: new URL("./analyse.worker.js", import.meta.url),
+    data,
+    heap,
+    limit: TIME_LIMIT,
+    slow: "The check took more than two minutes. Name the folder that has the queues.",
+    big: "This repository is too big for this server. Name the folder that has the queues.",
+    stopped: "The check stopped before it finished.",
+    broke: (error) => new Refused(`The code could not be read: ${error.message}`),
   });
-}
 
 const work: Work = async (job, stage) => {
   const temporary = mkdtempSync(join(tmpdir(), "asyncguard-check-"));
@@ -47,8 +39,11 @@ const work: Work = async (job, stage) => {
   try {
     stage("Downloading from GitHub");
     const commits = await fetchCommits({ ...job, dir });
-    stage("Reading the code");
-    const result = await inWorker({ dir, base: commits.base, head: commits.head, folder: job.folder });
+    if (turns.busy) stage("Waiting for an AI fix to finish");
+    const result = await turns.run(() => {
+      stage("Reading the code");
+      return analyse({ dir, base: commits.base, head: commits.head, folder: job.folder });
+    });
     return { result, label: commits.label };
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -71,27 +66,20 @@ function ai() {
 const runFix: RunFix = (input, log) => {
   const found = ai();
   if (!found) throw new Refused("The server has no AI key.");
-  return new Promise<FixResult>((done, fail) => {
-    const workerData: FixWork = { input, ...found };
-    const worker = new Worker(new URL("./fix.worker.js", import.meta.url), {
-      workerData,
-      resourceLimits: { maxOldGenerationSizeMb: 1024 },
-    });
-    const timer = setTimeout(() => {
-      fail(new Refused("The AI took too long. Try again."));
-      void worker.terminate();
-    }, FIX_TIME_LIMIT);
-    worker.on("message", (message: { log?: string; result?: FixResult; error?: string }) => {
-      if (message.log !== undefined) log(message.log);
-      else if (message.result) done(message.result);
-      else fail(new Refused(message.error ?? "The fix could not be completed."));
-    });
-    worker.on("error", (error) => fail(error));
-    worker.on("exit", () => {
-      clearTimeout(timer);
-      fail(new Refused("The fix stopped before it finished."));
-    });
-  });
+  const data: FixWork = { input, ...found };
+  if (turns.busy) log("Waiting for a check to finish.");
+  return turns.run(() =>
+    inThread<FixResult>({
+      file: new URL("./fix.worker.js", import.meta.url),
+      data,
+      heap,
+      limit: FIX_TIME_LIMIT,
+      slow: "The AI took too long. Try again.",
+      big: "These files are too big for an AI fix on this server.",
+      stopped: "The fix stopped before it finished.",
+      log,
+    }),
+  );
 };
 
 const host = process.env.HOST || "127.0.0.1";
@@ -127,4 +115,5 @@ const handler = createHandler({
 
 createServer(handler).listen(port, host, () => {
   console.log(`AsyncGuard is running at http://${local ? "localhost" : host}:${port}`);
+  console.log(`One check or fix at a time, with up to ${heap} MB.`);
 });

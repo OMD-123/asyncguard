@@ -218,8 +218,9 @@ until you add a key in Render, and then anyone who can open the site spends that
 - **Code is read, never run.** That is why it can look at a repository you do not trust.
 - **Unknown is never safe.** What it cannot read is marked for review.
 - **The checker judges the model.** A fix that only silences the types is rejected.
-- **A small server.** No web framework: checks wait in a queue, run one at a time and are kept in
-  SQLite. Each one gets its own thread, a memory limit and two minutes.
+- **A small server.** No web framework: checks wait in a queue and are kept in SQLite. Each check
+  and AI fix gets its own thread, with a memory limit sized to the host, and they take turns, so it
+  fits in 512 MB. A repository that needs more is turned down with a message.
 
 For repositories from the web page: only `github.com` over HTTPS; Git runs without a shell, a stored
 password or hooks, into a bare repository, so nothing is checked out; the download is deleted

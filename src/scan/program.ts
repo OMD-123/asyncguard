@@ -8,6 +8,9 @@ export const isSource = (file: string) =>
   !/\.(test|spec)\.[cm]?tsx?$/.test(file) &&
   !/(^|\/)(__tests__|__mocks__|test|tests)\//.test(file);
 
+/** Files already parsed. Versions of the same code share them, so each is parsed and held once. */
+export type Parsed = Map<string, ts.SourceFile>;
+
 /**
  * Builds a TypeScript program from a snapshot. Files of the repository come from the snapshot and
  * installed packages come from disk, so an old commit can be read without checking it out.
@@ -18,6 +21,7 @@ export function loadProgram(
   prefix: string,
   /** Which files outside the snapshot may be read from disk. A server narrows this for code it does not trust. */
   mayRead: (path: string) => boolean = () => true,
+  parsed: Parsed = new Map(),
 ) {
   const base = `${root}/`;
   const files = new Map([...snapshot].map(([file, text]) => [base + file, text]));
@@ -75,9 +79,17 @@ export function loadProgram(
     dir.includes("/node_modules") || !`${dir}/`.startsWith(base)
       ? mayRead(dir) && ts.sys.directoryExists(dir)
       : directories.has(dir.replace(/\/$/, ""));
+  // What a parsed file depends on, apart from its text.
+  const settings = JSON.stringify(options);
   host.getSourceFile = (fileName, version) => {
     const text = readFile(fileName);
-    return text === undefined ? undefined : ts.createSourceFile(fileName, text, version, true);
+    if (text === undefined) return undefined;
+    const key = `${fileName}\n${JSON.stringify(version)}\n${settings}`;
+    const kept = parsed.get(key);
+    if (kept?.text === text) return kept;
+    const source = ts.createSourceFile(fileName, text, version, true);
+    parsed.set(key, source);
+    return source;
   };
 
   const rootNames = [...snapshot.keys()]

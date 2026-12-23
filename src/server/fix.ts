@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EDITABLE, runAgent, type Ask, type Who } from "../agent/agent.ts";
 import type { FixInput, FixResult } from "../check-result.ts";
+import type { Parsed } from "../scan/program.ts";
 import { compareUsage } from "../scan/report.ts";
 import { analyse } from "../scan/scan.ts";
 import type { Snapshot } from "../scan/snapshot.ts";
@@ -45,11 +46,12 @@ export async function propose(
     addBullmqTypes(root);
     const mayRead = onlyUnder(root);
     const prefix = input.prefix ?? "";
+    const parsed: Parsed = new Map();
     const version = (files: Record<string, string>) => {
       const snapshot: Snapshot = new Map(
         Object.entries(files).map(([name, text]) => [name, text.replaceAll("\r\n", "\n")]),
       );
-      return { files: snapshot, analysis: analyse(root, snapshot, prefix, mayRead) };
+      return { files: snapshot, analysis: analyse(root, snapshot, prefix, mayRead, parsed) };
     };
     const deployed = version(input.before);
     const changed = version(input.after);
@@ -58,7 +60,7 @@ export async function propose(
       return { ok: false, reason: "These files have no breaking change to fix.", problems: [], tries: 0 };
     }
 
-    const task = { root, prefix, deployed, changed, report, mayRead };
+    const task = { root, prefix, deployed, changed, report, mayRead, parsed };
     const outcome = await runAgent(task, ask, log, who.tries, who);
     if (!outcome.ok) return { ok: false, reason: outcome.reason, problems: outcome.problems, tries: outcome.tries };
     const files = Object.fromEntries(outcome.edited.map((file) => [file, outcome.files.get(file)!]));

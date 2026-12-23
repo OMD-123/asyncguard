@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import ts from "typescript";
-import { isSource } from "../scan/program.ts";
+import { isSource, type Parsed } from "../scan/program.ts";
 import type { Comparison } from "../scan/report.ts";
 import { analyse } from "../scan/scan.ts";
 import type { Snapshot } from "../scan/snapshot.ts";
@@ -37,6 +37,8 @@ export interface Task {
   report: Comparison;
   /** Which files outside the snapshot the type checker may read. A server narrows this. */
   mayRead?: (path: string) => boolean;
+  /** Files parsed for the two versions, used again for each try. */
+  parsed?: Parsed;
 }
 
 export type Outcome = { tries: number; tokens: { input: number; output: number } } & (
@@ -233,7 +235,7 @@ function asTheyAre(files: Snapshot, edits: Edit[]): string {
 }
 
 /** Makes the edits and runs every check on the result. */
-function attempt({ root, prefix, deployed, changed, mayRead }: Task, edits: Edit[]) {
+function attempt({ root, prefix, deployed, changed, mayRead, parsed }: Task, edits: Edit[]) {
   let applied: ReturnType<typeof applyEdits>;
   try {
     applied = applyEdits(changed.files, edits, prefix);
@@ -242,7 +244,7 @@ function attempt({ root, prefix, deployed, changed, mayRead }: Task, edits: Edit
   }
   if (applied.edited.length === 0) return { ...applied, problems: ["The edits change nothing."] };
 
-  const fixed = { files: applied.files, analysis: analyse(root, applied.files, prefix, mayRead) };
+  const fixed = { files: applied.files, analysis: analyse(root, applied.files, prefix, mayRead, parsed) };
   const problems = problemsWith({ root, deployed: deployed.analysis, changed, fixed, edited: applied.edited });
   return { ...applied, problems };
 }

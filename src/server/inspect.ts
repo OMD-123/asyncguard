@@ -4,7 +4,7 @@ import ts from "typescript";
 import type { CheckResult, FixInput } from "../check-result.ts";
 import type { Finding } from "../core/types.ts";
 import type { Usage } from "../scan/find.ts";
-import { isSource } from "../scan/program.ts";
+import { isSource, type Parsed } from "../scan/program.ts";
 import { compareUsage } from "../scan/report.ts";
 import { analyse } from "../scan/scan.ts";
 import { readCommit, type Snapshot } from "../scan/snapshot.ts";
@@ -172,8 +172,9 @@ export function inspect({ dir, base, head, folder }: Inspection): CheckResult {
   }
 
   // Only what is needed later is kept, so that each type checker can be freed before the next one.
+  const parsed: Parsed = new Map();
   const read = (files: Snapshot): Read => {
-    const { usage, program } = analyse(root, files, prefix, mayRead);
+    const { usage, program } = analyse(root, files, prefix, mayRead, parsed);
     return { files, usage, options: program.getCompilerOptions() };
   };
   const deployed = read(before);
