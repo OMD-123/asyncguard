@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
-import type { AiInfo, CheckRequest } from "../check-result.ts";
+import type { AiInfo, CheckRecord, CheckRequest } from "../check-result.ts";
 import { checkFixInput, MAX_FIX_LENGTH } from "./fix.ts";
 import type { createFixes } from "./fixes.ts";
 import { checkFolder, checkRef, parseSource, Refused } from "./github.ts";
@@ -47,12 +47,15 @@ async function readJson(req: IncomingMessage, limit = 4_000): Promise<Record<str
   // A page of another site cannot send this type without asking first, and the server never agrees.
   if (!req.headers["content-type"]?.startsWith("application/json")) throw new Refused("Send the request as JSON.");
   let text = "";
+  let long = false;
   // Decoded as one stream, so a character split between two chunks stays whole.
   req.setEncoding("utf8");
   for await (const chunk of req) {
-    text += chunk;
-    if (text.length > limit) throw new Refused("The request is too long.");
+    // The rest is still read: an answer sent in the middle of an upload can get lost on the way.
+    long ||= text.length + chunk.length > limit;
+    if (!long) text += chunk;
   }
+  if (long) throw new Refused("The request is too long.");
   try {
     const value = JSON.parse(text);
     if (value && typeof value === "object") return value;
@@ -69,6 +72,13 @@ const ownerOf = (req: IncomingMessage) => {
 };
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+
+/** The files a repository check kept for a fix. */
+function keptFor(check: CheckRecord | undefined) {
+  const files = check?.result?.forFix;
+  if (!files) throw new Refused("Run this check again, then ask for the fix.");
+  return files;
+}
 
 /** Allows each address so many requests a minute. */
 function limiter(perMinute: number) {
@@ -111,7 +121,9 @@ export function createHandler({ store, queue, staticDir, hosts, perMinute = 10, 
     }
     if (path === "/api/fixes" && req.method === "POST") {
       if (!ai?.info()) return send(res, 503, { error: "The server has no AI key." });
-      const input = checkFixInput(await readJson(req, MAX_FIX_LENGTH * 2));
+      // A repository check is named. The files of the sample come with the request.
+      const body = await readJson(req, MAX_FIX_LENGTH * 2);
+      const input = typeof body.check === "string" ? keptFor(store.get(body.check)) : checkFixInput(body);
       if (ai.fixes.full) return send(res, 503, { error: "The AI is busy. Try again in a few minutes." });
       if (tooManyFixes(req.socket.remoteAddress)) {
         return send(res, 429, { error: "Too many fixes in one minute. Wait a moment." });

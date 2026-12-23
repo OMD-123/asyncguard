@@ -42,8 +42,11 @@ function typeErrors(root: string, { program, sources }: Analysis, edited: string
       const file = source.fileName.slice(root.length + 1);
       const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ").replaceAll(`${root}/`, "");
       const line = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1;
-      // Lines move when code is edited, so the key leaves the line out.
-      return { key: `${file}|${diagnostic.code}|${message}`, text: `Type error at ${file}:${line}: ${message}` };
+      // Lines move when code is edited, so the key leaves the line out. A fix also changes what a queue
+      // carries, which would make an old error such as `Property 'close' does not exist on type
+      // 'Queue<Old>'` look new, so that is left out too.
+      const same = message.replace(/\b(Queue|Worker|Job)<[^']*>/g, "$1");
+      return { key: `${file}|${diagnostic.code}|${same}`, text: `Type error at ${file}:${line}: ${message}` };
     }),
   );
 }

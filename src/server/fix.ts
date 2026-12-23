@@ -2,18 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EDITABLE, runAgent, type Ask, type Who } from "../agent/agent.ts";
-import type { FixResult } from "../check-result.ts";
+import type { FixInput, FixResult } from "../check-result.ts";
 import { compareUsage } from "../scan/report.ts";
 import { analyse } from "../scan/scan.ts";
 import type { Snapshot } from "../scan/snapshot.ts";
 import { Refused } from "./github.ts";
 import { addBullmqTypes, onlyUnder } from "./inspect.ts";
 
-export interface FixInput {
-  /** The files around the queues, as deployed and as changed. */
-  before: Record<string, string>;
-  after: Record<string, string>;
-}
+export type { FixInput };
 
 const MAX_FILES = 60;
 export const MAX_FIX_LENGTH = 300_000;
@@ -48,11 +44,12 @@ export async function propose(
     const root = temporary.replaceAll("\\", "/");
     addBullmqTypes(root);
     const mayRead = onlyUnder(root);
+    const prefix = input.prefix ?? "";
     const version = (files: Record<string, string>) => {
       const snapshot: Snapshot = new Map(
         Object.entries(files).map(([name, text]) => [name, text.replaceAll("\r\n", "\n")]),
       );
-      return { files: snapshot, analysis: analyse(root, snapshot, "", mayRead) };
+      return { files: snapshot, analysis: analyse(root, snapshot, prefix, mayRead) };
     };
     const deployed = version(input.before);
     const changed = version(input.after);
@@ -61,7 +58,7 @@ export async function propose(
       return { ok: false, reason: "These files have no breaking change to fix.", problems: [], tries: 0 };
     }
 
-    const task = { root, prefix: "", deployed, changed, report, mayRead };
+    const task = { root, prefix, deployed, changed, report, mayRead };
     const outcome = await runAgent(task, ask, log, who.tries, who);
     if (!outcome.ok) return { ok: false, reason: outcome.reason, problems: outcome.problems, tries: outcome.tries };
     const files = Object.fromEntries(outcome.edited.map((file) => [file, outcome.files.get(file)!]));

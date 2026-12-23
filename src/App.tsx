@@ -105,7 +105,7 @@ export function App() {
   const clock = useClock(runs.length, `${panel}|${job}|${mode}|${JSON.stringify(runs)}`);
   const current = scenarios.find((s) => same(input.before, deployed) && same(input.after, s.files));
   const unsafe = !loading && result.verdict === "unsafe";
-  const fix = useFix(files.before, files.after, unsafe);
+  const fix = useFix(files.before, files.after, unsafe, route.check);
   const fixable = unsafe || !!fix.run;
   const applyFix = route.check
     ? undefined
@@ -347,7 +347,7 @@ export function App() {
               onClose={() => setPanel(undefined)}
               result={result}
               onFinding={showFinding}
-              fix={fixable && <FixCard fix={fix} after={files.after} onApply={applyFix} />}
+              fix={fixable && <FixCard fix={fix} after={saved?.forFix?.after ?? files.after} onApply={applyFix} />}
               copy={copy}
               onCopy={copyReport}
               replay={{

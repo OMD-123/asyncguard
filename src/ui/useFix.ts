@@ -19,7 +19,7 @@ export type Ai = AiInfo | "no-key" | "no-server" | undefined;
 const keyOf = (before: Files, after: Files) => JSON.stringify([before, after]);
 
 /** Follows one run of the fix agent for the files on screen. It is forgotten when the files change. */
-export function useFix(before: Files, after: Files, wanted: boolean) {
+export function useFix(before: Files, after: Files, wanted: boolean, check?: string) {
   const key = useMemo(() => keyOf(before, after), [before, after]);
   const [ai, setAi] = useState<Ai>();
   const [run, setRun] = useState<Run>();
@@ -56,7 +56,7 @@ export function useFix(before: Files, after: Files, wanted: boolean) {
     async start() {
       setRun({ key });
       try {
-        const state = await api.fix(before, after);
+        const state = await api.fix(check ? { check } : { before, after });
         setRun({ key, id: state.id, state });
       } catch (error) {
         setRun({ key, error: (error as Error).message });

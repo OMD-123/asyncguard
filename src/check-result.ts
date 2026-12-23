@@ -9,6 +9,17 @@ export interface CheckResult extends Comparison {
   before: Record<string, string>;
   after: Record<string, string>;
   summary: { files: number; queues: number; producers: number; workers: number };
+  /** Kept when something breaks, so that the page can ask for a fix by naming the check. */
+  forFix?: FixInput;
+}
+
+/** What an AI fix is made from. */
+export interface FixInput {
+  /** The files around the queues, in full, as deployed and as changed. */
+  before: Record<string, string>;
+  after: Record<string, string>;
+  /** The folder that was checked, such as "services/api/". */
+  prefix?: string;
 }
 
 export type CheckStatus = "queued" | "running" | "done" | "failed";

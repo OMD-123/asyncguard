@@ -16,7 +16,9 @@ function client(): string {
   }
 }
 
-export const NO_SERVER = "The server is not running, so only the sample works. Start it with: npm run server";
+export const NO_SERVER = ["localhost", "127.0.0.1"].includes(globalThis.location?.hostname)
+  ? "The server is not running, so only the sample works. Start it with: npm run server"
+  : "The server did not answer. It may be waking up, so try again in a minute.";
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   let response: Response;
@@ -42,7 +44,8 @@ export const api = {
   get: (id: string) => call<CheckRecord>(`checks/${encodeURIComponent(id)}`),
   remove: (id: string) => call<void>(`checks/${encodeURIComponent(id)}`, "DELETE"),
   health: () => call<{ ai: AiInfo | null }>("health"),
-  fix: (before: Record<string, string>, after: Record<string, string>) =>
-    call<FixState>("fixes", "POST", { before, after }),
+  /** A repository check is named. The sample sends its files. */
+  fix: (request: { check: string } | { before: Record<string, string>; after: Record<string, string> }) =>
+    call<FixState>("fixes", "POST", request),
   fixStatus: (id: string) => call<FixState>(`fixes/${encodeURIComponent(id)}`),
 };

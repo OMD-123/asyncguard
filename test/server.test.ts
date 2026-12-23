@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CheckRecord, CheckSummary } from "../src/check-result.ts";
 import { createHandler, type App } from "../src/server/app.ts";
 import { createFixes, type RunFix } from "../src/server/fixes.ts";
+import { propose } from "../src/server/fix.ts";
 import { checkFolder, checkRef, fetchCommits, parseSource } from "../src/server/github.ts";
 import { inspect } from "../src/server/inspect.ts";
 import { createQueue, type Work } from "../src/server/queue.ts";
@@ -67,6 +69,50 @@ describe("checking two commits of a repository", () => {
     expect(result.before["src/types.ts"]).toContain("amount: number;");
     expect(result.after["src/types.ts"]).toContain("amountInPaise: number;");
     expect(result.findings[0]!.location).toMatch(/^src\/worker\.ts:\d+$/);
+  });
+
+  it("keeps what a fix needs, following import shortcuts", async () => {
+    const short = (text: string) => text.replace('"./types"', '"@/types"');
+    const dir = repository(
+      {
+        ...app,
+        "src/api.ts": short(app["src/api.ts"]) + "\nexport const stop = () => orders.close();\n",
+        "src/worker.ts": short(app["src/worker.ts"]).replace("orderId);", "orderId, job.data.amount);"),
+        "tsconfig.json": '{ "compilerOptions": { "moduleResolution": "bundler", "paths": { "@/*": ["./src/*"] } } }',
+        "src/unrelated.ts": "export const other = 1;\n",
+      },
+      {},
+      false,
+    );
+    const base = git(dir, "rev-parse", "main");
+    writeFileSync(join(dir, "src/types.ts"), types("amountInPaise: number;"));
+    writeFileSync(
+      join(dir, "src/worker.ts"),
+      short(app["src/worker.ts"]).replace("orderId);", "orderId, job.data.amountInPaise);"),
+    );
+    git(dir, "add", "-A");
+    const head = git(dir, "commit-tree", git(dir, "write-tree"), "-p", base, "-m", "rename");
+
+    const { forFix } = inspect({ dir, base, head });
+
+    const names = ["src/api.ts", "src/types.ts", "src/worker.ts", "tsconfig.json"];
+    expect(Object.keys(forFix!.after)).toEqual(names);
+    expect(Object.keys(forFix!.before)).toEqual(names);
+    // A correct fix for these files passes. It changes what the queue carries, which rewords the old
+    // error about `close`, a method the stand-in BullMQ types do not have.
+    const edits = [
+      { file: "src/types.ts", old_text: "amountInPaise: number;", new_text: "amount: number;\n  amountInPaise?: number;" },
+      {
+        file: "src/api.ts",
+        old_text: 'export const orders = new Queue<OrderJob>("orders");',
+        new_text: 'export interface Sent extends OrderJob {}\nexport const orders = new Queue<Sent>("orders");',
+      },
+      { file: "src/worker.ts", old_text: "job.data.amountInPaise);", new_text: "job.data.amountInPaise ?? job.data.amount);" },
+    ];
+    const content = [{ type: "tool_use", id: "1", name: "try_fix", input: { edits, explanation: "Both." } }];
+    const ask = async () => ({ stop_reason: "tool_use", content, usage: {} }) as never;
+    const outcome = await propose(forFix!, ask, { name: "Model", company: "Test", tries: 1 }, () => {});
+    expect(outcome).toMatchObject({ ok: true, tries: 1 });
   });
 
   it("says so when the folder holds no TypeScript", async () => {
@@ -189,6 +235,34 @@ describe("the AI fix API", () => {
       result: { ok: true, files },
     });
     expect((await get(theirs, id)).status).toBe(404);
+  });
+
+  it("takes the files from a check that is named", async () => {
+    const kept = { before: files, after: { "a.ts": "export const a = 2;\n" }, prefix: "" };
+    let given: unknown;
+    const fixes = createFixes(async (input) => {
+      given = input;
+      return { ok: false, reason: "", problems: [], tries: 0 };
+    });
+    const work = async () => ({ result: { verdict: "unsafe", forFix: kept } as never, label: "" });
+    const { queue, call, api } = await start(work, undefined, { info: nemotron, fixes });
+    const post = (body: unknown) =>
+      fetch(`${api}/fixes`, {
+        method: "POST",
+        headers: { "X-Client": mine, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const { id } = (await (await call(mine, "POST", "", { source: "acme/shop" })).json()) as CheckSummary;
+    await queue.idle();
+
+    expect((await post({ check: id })).status).toBe(202);
+    await fixes.idle();
+    expect(given).toEqual(kept);
+
+    const unknown = await post({ check: "0".repeat(36) });
+    expect(await unknown.json()).toEqual({ error: "Run this check again, then ask for the fix." });
+    const long = await post({ before: { "a.ts": "x".repeat(2_000_000) }, after: files });
+    expect(await long.json()).toEqual({ error: "The request is too long." });
   });
 
   it("refuses bad files, and everything when there is no key", async () => {

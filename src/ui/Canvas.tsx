@@ -83,7 +83,8 @@ export function Canvas({ sheets, threads, onOpen }: Props) {
     const scale = clamp(Math.min(room.width / width, room.height / height, 1));
     setView({
       scale,
-      x: (element.clientWidth - width * scale) / 2 - left * scale,
+      // Too much to fit even at the smallest size: show the start, not the empty middle.
+      x: Math.max(32, (element.clientWidth - width * scale) / 2) - left * scale,
       y: Math.max(28, (element.clientHeight - 64 - height * scale) / 2) - top * scale,
     });
   }
