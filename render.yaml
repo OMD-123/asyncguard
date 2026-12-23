@@ -1,0 +1,20 @@
+# The server: the web page, the API, checks of GitHub repositories and the AI fix.
+services:
+  - type: web
+    name: asyncguard-omd123
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      # node:sqlite needs 22.13 or newer.
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: HOST
+        value: 0.0.0.0
+      # The AI fix stays off until NVIDIA_API_KEY is added in the Render dashboard.
+      # Anyone who can open the site then spends that key's credits.
+      - key: ASYNCGUARD_AI
+        value: nemotron
