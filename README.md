@@ -5,6 +5,9 @@
 AsyncGuard reads both versions of a [BullMQ](https://bullmq.io) project and tells you, before you
 merge, which jobs will break.
 
+**[Try it live](https://asyncguard-drab.vercel.app)**, on the sample shop or your own public repository.
+The server is on a free plan, so the first check after a quiet spell can take about a minute.
+
 ![A real run: the check fails, an AI writes a fix, the checks pass and the waiting jobs run](docs/demo.gif)
 
 <sub>A real run on the built-in sample shop. The wait for the AI is sped up, and the AI does not find
@@ -199,6 +202,10 @@ and nothing is written to GitHub. `Ctrl K` searches files and commands.
 
 While working on the code, run `npm run server` and `npm run dev` separately, and the page updates as
 you save.
+
+To host it yourself, `render.yaml` runs the server on Render, and `vercel.json` puts the page on Vercel
+and passes `/api` on to that server (change the address in it to yours). **Fix with AI** stays off there
+until you add a key in Render, and then anyone who can open the site spends that key's credits.
 
 ## How it works
 
