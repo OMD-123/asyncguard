@@ -8,7 +8,7 @@ import type { Ask, Request, Who } from "./agent.ts";
 
 /** Its steps are quick and it misses more often than Claude, so it gets more tries. */
 export const NEMOTRON: Who = { name: "Nemotron", company: "NVIDIA", tries: 6 };
-export const NEMOTRON_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
+export const NEMOTRON_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 
 const ADDRESS = "https://integrate.api.nvidia.com/v1";
 const MAX_TOKENS = 32_000;

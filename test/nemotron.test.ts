@@ -95,7 +95,7 @@ describe("Nemotron", () => {
     const [first, second] = seen;
     expect(first!.sign).toBe("Bearer test-key");
     expect(first!.body).toMatchObject({
-      model: "nvidia/nemotron-3-ultra-550b-a55b",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
       stream: true,
       chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true },
     });

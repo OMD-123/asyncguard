@@ -84,7 +84,7 @@ Release plan
 
 ## The AI proposes, the checker decides
 
-`fix` asks a model (NVIDIA's Nemotron 3 Ultra or Claude Opus 5.5) to write the first release of your
+`fix` asks a model (NVIDIA's Nemotron 3.5 Super or Claude Opus 5.5) to write the first release of your
 change: code that is safe to deploy now. The model never says when it is done. The checker does.
 
 ```text
